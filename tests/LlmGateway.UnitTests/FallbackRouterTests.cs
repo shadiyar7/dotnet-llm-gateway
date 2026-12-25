@@ -1,0 +1,160 @@
+using System.Diagnostics.Metrics;
+using FluentAssertions;
+using LlmGateway.Api.Configuration;
+using LlmGateway.Api.Models;
+using LlmGateway.Api.Observability;
+using LlmGateway.Api.Providers;
+using LlmGateway.Api.Resilience;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace LlmGateway.UnitTests;
+
+public sealed class FallbackRouterTests
+{
+    private static GatewayMetrics CreateMetrics()
+    {
+        var services = new ServiceCollection();
+        services.AddMetrics();
+        var sp = services.BuildServiceProvider();
+        return new GatewayMetrics(sp.GetRequiredService<IMeterFactory>());
+    }
+
+    private static (FallbackLlmRouter Router, ProviderResilienceRegistry Registry, GatewayMetrics Metrics)
+        BuildRouter(ResilienceOptions? resilience = null)
+    {
+        var metrics = CreateMetrics();
+        IReadOnlyList<ILlmProvider> providers =
+        [
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "primary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fast",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 0
+            }),
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "secondary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fallback",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 0
+            })
+        ];
+
+        var registry = new ProviderResilienceRegistry(
+            providers,
+            resilience ?? new ResilienceOptions { MaxRetryAttempts = 1, RetryBaseDelayMs = 10 },
+            metrics,
+            NullLogger<ProviderResilienceRegistry>.Instance);
+
+        var router = new FallbackLlmRouter(
+            providers,
+            registry,
+            new BackpressureOptions { StreamChannelCapacity = 8 },
+            metrics,
+            NullLogger<FallbackLlmRouter>.Instance);
+
+        return (router, registry, metrics);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_UsesPrimary_WhenHealthy()
+    {
+        var (router, registry, _) = BuildRouter();
+        using var _ = registry;
+
+        var request = new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Hello gateway")]
+        };
+
+        var response = await router.CompleteAsync(request, CancellationToken.None);
+
+        response.Provider.Should().Be("primary");
+        response.FallbackOccurred.Should().BeFalse();
+        response.Usage.TotalTokens.Should().BeGreaterThan(0);
+        response.Choices.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task CompleteAsync_FallsBackToSecondary_OnPrimary429()
+    {
+        var (router, registry, _) = BuildRouter();
+        using var _ = registry;
+
+        var request = new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Trigger fallback")],
+            SimulatePrimaryFailure = true
+        };
+
+        var response = await router.CompleteAsync(request, CancellationToken.None);
+
+        response.Provider.Should().Be("secondary");
+        response.FallbackOccurred.Should().BeTrue();
+        response.Choices[0].Message.Content.Should().Contain("[secondary]");
+    }
+
+    [Fact]
+    public async Task CircuitBreaker_OpensAfterRepeatedFailures_AndRoutesToSecondary()
+    {
+        var resilience = new ResilienceOptions
+        {
+            MaxRetryAttempts = 0,
+            CircuitBreakerFailureRatio = 0.5,
+            CircuitBreakerMinimumThroughput = 2,
+            CircuitBreakerSamplingDurationSeconds = 30,
+            CircuitBreakerBreakDurationSeconds = 30
+        };
+        var (router, registry, metrics) = BuildRouter(resilience);
+        using var _ = registry;
+
+        var failingRequest = new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Trip breaker")],
+            SimulatePrimaryFailure = true
+        };
+
+        await router.CompleteAsync(failingRequest, CancellationToken.None);
+        await router.CompleteAsync(failingRequest, CancellationToken.None);
+
+        metrics.GetCircuitBreakerState("primary").Should().Be(2);
+
+        // Even a healthy request should short-circuit straight to secondary while Open.
+        var normalRequest = new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "While breaker open")]
+        };
+        var response = await router.CompleteAsync(normalRequest, CancellationToken.None);
+        response.Provider.Should().Be("secondary");
+        response.FallbackOccurred.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task StreamAsync_FallsBackBeforeFirstToken_AndMarksFinalChunkWithUsage()
+    {
+        var (router, registry, _) = BuildRouter();
+        using var _ = registry;
+
+        var request = new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Stream fallback test")],
+            Stream = true,
+            SimulatePrimaryFailure = true
+        };
+
+        var chunks = new List<LlmStreamChunk>();
+        await foreach (var chunk in router.StreamAsync(request, CancellationToken.None))
+        {
+            chunks.Add(chunk);
+        }
+
+        chunks.Should().NotBeEmpty();
+        chunks.Should().OnlyContain(c => c.Provider == "secondary" && c.FallbackOccurred);
+        chunks[^1].IsFinal.Should().BeTrue();
+        chunks[^1].Usage.Should().NotBeNull();
+    }
+}

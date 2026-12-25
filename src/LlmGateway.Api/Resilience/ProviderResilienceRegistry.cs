@@ -81,12 +81,15 @@ public sealed class ProviderResilienceRegistry : IDisposable
             .Handle<HttpRequestException>()
             .Handle<TimeoutRejectedException>();
 
-        return new ResiliencePipelineBuilder()
-            .AddRateLimiter(limiter)
-            .AddRetry(new RetryStrategyOptions
+        var builder = new ResiliencePipelineBuilder()
+            .AddRateLimiter(limiter);
+
+        if (_options.MaxRetryAttempts > 0)
+        {
+            builder.AddRetry(new RetryStrategyOptions
             {
                 ShouldHandle = shouldHandle,
-                MaxRetryAttempts = Math.Max(0, _options.MaxRetryAttempts),
+                MaxRetryAttempts = _options.MaxRetryAttempts,
                 BackoffType = DelayBackoffType.Exponential,
                 UseJitter = true,
                 Delay = TimeSpan.FromMilliseconds(Math.Max(10, _options.RetryBaseDelayMs)),
@@ -100,7 +103,10 @@ public sealed class ProviderResilienceRegistry : IDisposable
                         args.Outcome.Exception?.Message);
                     return ValueTask.CompletedTask;
                 }
-            })
+            });
+        }
+
+        return builder
             .AddCircuitBreaker(new CircuitBreakerStrategyOptions
             {
                 ShouldHandle = shouldHandle,

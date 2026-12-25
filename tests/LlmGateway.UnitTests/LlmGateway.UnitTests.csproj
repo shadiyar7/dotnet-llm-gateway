@@ -20,5 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LlmGateway.Api\LlmGateway.Api.csproj" />
+    <Using Include="Xunit" />
   </ItemGroup>
 </Project>
