@@ -145,4 +145,131 @@ public sealed class GatewayApiTests : IClassFixture<WebApplicationFactory<Progra
         chunks.Should().NotBeEmpty();
         chunks[^1].IsFinal.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task AsyncCompletions_IdempotencyKey_ReturnsExistingJobId()
+    {
+        using var client = _factory.CreateClient();
+        var reqBody = new ChatCompletionRequest { Messages = [new ChatMessage("user", "Idempotent call")] };
+
+        using var firstMsg = new HttpRequestMessage(HttpMethod.Post, "/api/v1/completions/async")
+        {
+            Content = JsonContent.Create(reqBody)
+        };
+        firstMsg.Headers.Add("Idempotency-Key", "req-idem-42");
+
+        using var secondMsg = new HttpRequestMessage(HttpMethod.Post, "/api/v1/completions/async")
+        {
+            Content = JsonContent.Create(reqBody)
+        };
+        secondMsg.Headers.Add("Idempotency-Key", "req-idem-42");
+
+        var first = await client.SendAsync(firstMsg);
+        var second = await client.SendAsync(secondMsg);
+
+        first.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        second.StatusCode.Should().Be(HttpStatusCode.Accepted);
+
+        var firstAccepted = await first.Content.ReadFromJsonAsync<AsyncCompletionAccepted>();
+        var secondAccepted = await second.Content.ReadFromJsonAsync<AsyncCompletionAccepted>();
+        secondAccepted!.JobId.Should().Be(firstAccepted!.JobId);
+    }
+
+    [Fact]
+    public async Task AsyncCompletions_Returns429WithRetryAfter_WhenChannelSaturated()
+    {
+        await using var saturatedFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Gateway:Backpressure:AsyncQueueCapacity", "1");
+            builder.UseSetting("Gateway:Backpressure:WorkerConcurrency", "1");
+            builder.UseSetting("Gateway:Providers:primary:SimulatedFirstTokenDelayMs", "250");
+        });
+
+        using var client = saturatedFactory.CreateClient();
+        var tasks = Enumerable.Range(0, 8)
+            .Select(i => client.PostAsJsonAsync("/api/v1/completions/async", new ChatCompletionRequest
+            {
+                Messages = [new ChatMessage("user", $"Burst item {i}")]
+            }));
+
+        var responses = await Task.WhenAll(tasks);
+        var rejected = responses.Where(r => r.StatusCode == HttpStatusCode.TooManyRequests).ToList();
+        rejected.Should().NotBeEmpty();
+        rejected[0].Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(2));
+
+        var metricsText = await (await client.GetAsync("/metrics")).Content.ReadAsStringAsync();
+        metricsText.Should().Contain("llm_gateway_backpressure_rejections_total");
+    }
+
+    [Fact]
+    public async Task ApiKeyAuth_RejectsUnauthorized_AndAcceptsValidTenantKey()
+    {
+        await using var authFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Gateway:Auth:RequireApiKey", "true");
+            builder.UseSetting("Gateway:Auth:ApiKeys:secret-tenant-key", "acme-corp");
+        });
+
+        using var client = authFactory.CreateClient();
+
+        // Health probes stay accessible without an API key.
+        (await client.GetAsync("/health/live")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var unauth = await client.PostAsJsonAsync("/api/v1/chat/completions", new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "No key")]
+        });
+        unauth.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        using var authedReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/chat/completions")
+        {
+            Content = JsonContent.Create(new ChatCompletionRequest
+            {
+                Messages = [new ChatMessage("user", "Valid key")]
+            })
+        };
+        authedReq.Headers.Add("X-Api-Key", "secret-tenant-key");
+
+        var authed = await client.SendAsync(authedReq);
+        authed.StatusCode.Should().Be(HttpStatusCode.OK);
+        authed.Headers.GetValues("X-Tenant-Id").Single().Should().Be("acme-corp");
+    }
+
+    [Fact]
+    public async Task FaultInjectionDisabled_DoesNotTriggerFallback()
+    {
+        await using var safeFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Gateway:AllowFaultInjection", "false");
+        });
+
+        using var client = safeFactory.CreateClient();
+        var resp = await client.PostAsJsonAsync("/api/v1/chat/completions", new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Try spoofing 429")],
+            SimulatePrimaryFailure = true
+        });
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        resp.Headers.GetValues("X-Provider-Used").Single().Should().Be("primary");
+        resp.Headers.GetValues("X-Fallback-Occurred").Single().Should().Be("false");
+    }
+
+    [Fact]
+    public async Task HealthProbes_ReturnLiveAndReady_AndCorrelationHeadersPresent()
+    {
+        using var client = _factory.CreateClient();
+
+        using var liveReq = new HttpRequestMessage(HttpMethod.Get, "/health/live");
+        liveReq.Headers.Add("X-Request-Id", "trace-req-99");
+        var liveResp = await client.SendAsync(liveReq);
+
+        liveResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        liveResp.Headers.GetValues("X-Request-Id").Single().Should().Be("trace-req-99");
+        liveResp.Headers.Contains("X-Trace-Id").Should().BeTrue();
+
+        var readyResp = await client.GetAsync("/health/ready");
+        readyResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await readyResp.Content.ReadAsStringAsync()).Should().Contain("\"ready\"");
+    }
 }

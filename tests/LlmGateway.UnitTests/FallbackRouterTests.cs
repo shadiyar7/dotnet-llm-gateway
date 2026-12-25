@@ -157,4 +157,169 @@ public sealed class FallbackRouterTests
         chunks[^1].IsFinal.Should().BeTrue();
         chunks[^1].Usage.Should().NotBeNull();
     }
+
+    [Fact]
+    public async Task StreamAsync_MidStreamFailure_DoesNotRetryOrSpliceTokens()
+    {
+        var metrics = CreateMetrics();
+        var failingPrimary = new MidStreamFailingProvider();
+        IReadOnlyList<ILlmProvider> providers =
+        [
+            failingPrimary,
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "secondary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fallback",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 0
+            })
+        ];
+
+        using var registry = new ProviderResilienceRegistry(
+            providers,
+            new ResilienceOptions { MaxRetryAttempts = 2, RetryBaseDelayMs = 10 },
+            metrics,
+            NullLogger<ProviderResilienceRegistry>.Instance);
+
+        var router = new FallbackLlmRouter(
+            providers,
+            registry,
+            new BackpressureOptions { StreamChannelCapacity = 8 },
+            metrics,
+            NullLogger<FallbackLlmRouter>.Instance);
+
+        var emitted = new List<string>();
+        var act = async () =>
+        {
+            await foreach (var chunk in router.StreamAsync(
+                new ChatCompletionRequest { Messages = [new ChatMessage("user", "drop mid stream")], Stream = true },
+                CancellationToken.None))
+            {
+                emitted.Add(chunk.Delta);
+            }
+        };
+
+        await act.Should().ThrowAsync<LlmProviderException>();
+        failingPrimary.StreamCalls.Should().Be(1);
+        emitted.Should().Equal("part1 ", "part2 ");
+    }
+
+    [Fact]
+    public async Task FaultInjectionDisabled_IgnoresSimulatePrimaryFailure()
+    {
+        var metrics = CreateMetrics();
+        IReadOnlyList<ILlmProvider> providers =
+        [
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "primary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fast",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 0
+            }, allowFaultInjection: false),
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "secondary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fallback",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 0
+            }, allowFaultInjection: false)
+        ];
+
+        using var registry = new ProviderResilienceRegistry(
+            providers,
+            new ResilienceOptions(),
+            metrics,
+            NullLogger<ProviderResilienceRegistry>.Instance);
+
+        var router = new FallbackLlmRouter(
+            providers,
+            registry,
+            new BackpressureOptions { StreamChannelCapacity = 8 },
+            metrics,
+            NullLogger<FallbackLlmRouter>.Instance);
+
+        var response = await router.CompleteAsync(new ChatCompletionRequest
+        {
+            Messages = [new ChatMessage("user", "Attempt spoofed failure")],
+            SimulatePrimaryFailure = true
+        }, CancellationToken.None);
+
+        response.Provider.Should().Be("primary");
+        response.FallbackOccurred.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task StreamAsync_PropagatesCancellation()
+    {
+        var metrics = CreateMetrics();
+        IReadOnlyList<ILlmProvider> providers =
+        [
+            new MockLlmProvider(new ProviderConfig
+            {
+                Name = "primary",
+                Type = ProviderKind.Mock,
+                DefaultModel = "mock-fast",
+                SimulatedFirstTokenDelayMs = 1,
+                SimulatedChunkDelayMs = 40
+            })
+        ];
+        using var registry = new ProviderResilienceRegistry(
+            providers,
+            new ResilienceOptions(),
+            metrics,
+            NullLogger<ProviderResilienceRegistry>.Instance);
+        var router = new FallbackLlmRouter(
+            providers,
+            registry,
+            new BackpressureOptions { StreamChannelCapacity = 4 },
+            metrics,
+            NullLogger<FallbackLlmRouter>.Instance);
+
+        using var cts = new CancellationTokenSource();
+        var count = 0;
+
+        var act = async () =>
+        {
+            await foreach (var __ in router.StreamAsync(
+                new ChatCompletionRequest { Messages = [new ChatMessage("user", "Cancel me")], Stream = true },
+                cts.Token))
+            {
+                count++;
+                await cts.CancelAsync();
+            }
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        count.Should().Be(1);
+    }
+
+    private sealed class MidStreamFailingProvider : ILlmProvider
+    {
+        public int StreamCalls { get; private set; }
+
+        public string Name => "primary";
+
+        public ProviderKind Kind => ProviderKind.Mock;
+
+        public string DefaultModel => "stub-stream";
+
+        public Task<ProviderCompletionResult> CompleteAsync(ChatCompletionRequest request, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ProviderStreamDelta> StreamAsync(
+            ChatCompletionRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            StreamCalls++;
+            yield return new ProviderStreamDelta(DefaultModel, "part1 ", IsFinal: false);
+            await Task.Yield();
+            yield return new ProviderStreamDelta(DefaultModel, "part2 ", IsFinal: false);
+            await Task.Yield();
+            throw new LlmProviderException(Name, System.Net.HttpStatusCode.ServiceUnavailable, isTransient: true, "Upstream dropped");
+        }
+    }
 }

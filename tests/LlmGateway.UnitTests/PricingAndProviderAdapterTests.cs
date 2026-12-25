@@ -118,6 +118,63 @@ public sealed class PricingAndProviderAdapterTests
         captured.Headers.GetValues("x-api-key").Single().Should().Be("ant-key");
     }
 
+    [Fact]
+    public async Task OpenAiAdapter_ParsesSseStream_AndExtractsRetryAfterHeader()
+    {
+        const string sseBody = """
+            data: {"choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{"content":"world"},"finish_reason":null}]}
+
+            data: [DONE]
+
+            """;
+
+        using var sseClient = new HttpClient(new StubHandler((_, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(sseBody, Encoding.UTF8, "text/event-stream")
+            }));
+
+        var sseProvider = new OpenAiCompatibleProvider(sseClient, new ProviderConfig
+        {
+            Name = "openai",
+            Type = ProviderKind.OpenAiCompatible,
+            BaseUrl = "https://api.openai.test",
+            DefaultModel = "gpt-4o-mini"
+        });
+
+        var req = new ChatCompletionRequest { Messages = [new ChatMessage("user", "Say hello")], Stream = true };
+        var pieces = new List<string>();
+        await foreach (var delta in sseProvider.StreamAsync(req, CancellationToken.None))
+        {
+            pieces.Add(delta.Text);
+        }
+
+        string.Concat(pieces).Should().Be("Hello world");
+
+        using var retryClient = new HttpClient(new StubHandler((_, _) =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("slow down", Encoding.UTF8, "text/plain")
+            };
+            resp.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
+            return resp;
+        }));
+
+        var retryProvider = new OpenAiCompatibleProvider(retryClient, new ProviderConfig
+        {
+            Name = "openai",
+            Type = ProviderKind.OpenAiCompatible,
+            BaseUrl = "https://api.openai.test"
+        });
+
+        var act = async () => await retryProvider.CompleteAsync(req, CancellationToken.None);
+        var ex = await act.Should().ThrowAsync<LlmProviderException>();
+        ex.Which.RetryAfter.Should().Be(TimeSpan.FromSeconds(3));
+    }
+
     private sealed class StubHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> _fn;

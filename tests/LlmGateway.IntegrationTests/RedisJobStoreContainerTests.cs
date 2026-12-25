@@ -59,5 +59,14 @@ public sealed class RedisJobStoreContainerTests : IAsyncLifetime
         actual!.JobId.Should().Be("job-redis-1");
         actual.State.Should().Be(AsyncJobState.Completed);
         actual.Result!.Provider.Should().Be("primary");
+
+        (await store.IsHealthyAsync()).Should().BeTrue();
+
+        // Atomic idempotency key registration via Redis SET NX.
+        (await store.TryRegisterIdempotencyKeyAsync("idem-redis-1", "job-redis-1")).Should().BeNull();
+        (await store.TryRegisterIdempotencyKeyAsync("idem-redis-1", "job-redis-2")).Should().Be("job-redis-1");
+
+        await store.DeleteAsync("job-redis-1");
+        (await store.GetAsync("job-redis-1")).Should().BeNull();
     }
 }
