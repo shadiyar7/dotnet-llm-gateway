@@ -115,10 +115,32 @@ public static class GatewayEndpoints
 
             var jobId = $"job-{Guid.NewGuid():N}";
             var now = DateTimeOffset.UtcNow;
+
+            var idempotencyKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
+            if (!string.IsNullOrEmpty(idempotencyKey))
+            {
+                var existingJobId = await jobStore.TryRegisterIdempotencyKeyAsync(idempotencyKey, jobId, ct);
+                if (!string.IsNullOrEmpty(existingJobId))
+                {
+                    var existingStatus = await jobStore.GetAsync(existingJobId, ct);
+                    var existingUrl = $"/api/v1/completions/async/{existingJobId}";
+                    return Results.Accepted(
+                        existingUrl,
+                        new AsyncCompletionAccepted(
+                            existingJobId,
+                            existingStatus?.State.ToString() ?? AsyncJobState.Queued.ToString(),
+                            existingUrl,
+                            existingStatus?.CreatedAt ?? now));
+                }
+            }
+
+            // Persist Queued state BEFORE enqueueing so a fast worker can never be overwritten.
+            await jobStore.SaveAsync(new AsyncCompletionJobStatus(jobId, AsyncJobState.Queued, now, now), ct);
             var workItem = new QueuedCompletionWorkItem(jobId, request, now);
 
             if (!queue.TryEnqueue(workItem))
             {
+                await jobStore.DeleteAsync(jobId, ct);
                 httpContext.Response.Headers.RetryAfter = "2";
                 return Results.Problem(
                     title: "Gateway queue saturated",
@@ -126,7 +148,6 @@ public static class GatewayEndpoints
                     statusCode: StatusCodes.Status429TooManyRequests);
             }
 
-            await jobStore.SaveAsync(new AsyncCompletionJobStatus(jobId, AsyncJobState.Queued, now, now), ct);
             var statusUrl = $"/api/v1/completions/async/{jobId}";
             return Results.Accepted(
                 statusUrl,

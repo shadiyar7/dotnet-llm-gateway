@@ -35,5 +35,41 @@ public sealed class RedisJobStore : IJobStore
         return JsonSerializer.Deserialize<AsyncCompletionJobStatus>(value.ToString());
     }
 
+    public async Task DeleteAsync(string jobId, CancellationToken ct = default)
+    {
+        var db = _redis.GetDatabase();
+        await db.KeyDeleteAsync(KeyFor(jobId));
+    }
+
+    public async Task<string?> TryRegisterIdempotencyKeyAsync(string idempotencyKey, string jobId, CancellationToken ct = default)
+    {
+        var db = _redis.GetDatabase();
+        var redisKey = IdempotencyKeyFor(idempotencyKey);
+        var created = await db.StringSetAsync(redisKey, jobId, DefaultTtl, When.NotExists);
+        if (created)
+        {
+            return null;
+        }
+
+        var existing = await db.StringGetAsync(redisKey);
+        return existing.IsNullOrEmpty ? null : existing.ToString();
+    }
+
+    public async Task<bool> IsHealthyAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var db = _redis.GetDatabase();
+            await db.PingAsync();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string KeyFor(string jobId) => $"llmgw:job:{jobId}";
+
+    private static string IdempotencyKeyFor(string key) => $"llmgw:idem:{key}";
 }
