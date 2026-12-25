@@ -1,0 +1,77 @@
+{
+  "uid": "dotnet-llm-gateway-overview",
+  "title": "DOTNET LLM Gateway — Latency, Resilience & Cost",
+  "tags": ["llm", "dotnet", "opentelemetry", "polly"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "TTFT (p50 / p95 / p99 ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(llm_gateway_ttft_ms_milliseconds_bucket[1m])) by (le))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum(rate(llm_gateway_ttft_ms_milliseconds_bucket[1m])) by (le))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum(rate(llm_gateway_ttft_ms_milliseconds_bucket[1m])) by (le))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Request Latency (p95 / p99 ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(llm_gateway_request_duration_ms_milliseconds_bucket[1m])) by (le, provider))", "legendFormat": "p95 {{provider}}" },
+        { "expr": "histogram_quantile(0.99, sum(rate(llm_gateway_request_duration_ms_milliseconds_bucket[1m])) by (le, provider))", "legendFormat": "p99 {{provider}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Requests / sec (by Provider, Fallback, Outcome)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "sum(rate(llm_gateway_requests_total[1m])) by (provider, fallback, outcome)", "legendFormat": "{{provider}} fallback={{fallback}} {{outcome}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Circuit Breaker State (0=Closed, 1=HalfOpen, 2=Open)",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "llm_gateway_circuit_breaker_state", "legendFormat": "{{provider}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Tokens / sec & Cumulative Estimated Cost (USD)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "sum(rate(llm_gateway_tokens_total[1m])) by (type)", "legendFormat": "tokens/s ({{type}})" },
+        { "expr": "sum(llm_gateway_cost_usd_usd_total)", "legendFormat": "total USD" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Bounded Channel Queue Depth & 429 Rejections",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        { "expr": "llm_gateway_channel_queue_depth", "legendFormat": "queue depth" },
+        { "expr": "sum(rate(llm_gateway_backpressure_rejections_total[1m]))", "legendFormat": "429 rejections/s" }
+      ]
+    }
+  ]
+}
