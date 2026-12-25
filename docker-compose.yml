@@ -1,0 +1,53 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    build:
+      context: .
+      dockerfile: src/LlmGateway.Api/Dockerfile
+    environment:
+      Gateway__RedisConnectionString: redis:6379
+      Gateway__Providers__primary__Type: ${PRIMARY_PROVIDER_TYPE:-Mock}
+      Gateway__Providers__primary__BaseUrl: ${PRIMARY_PROVIDER_BASE_URL:-}
+      Gateway__Providers__primary__ApiKey: ${PRIMARY_PROVIDER_API_KEY:-}
+      Gateway__Providers__primary__DefaultModel: ${PRIMARY_PROVIDER_MODEL:-mock-fast}
+      Gateway__Providers__secondary__Type: ${SECONDARY_PROVIDER_TYPE:-Mock}
+      Gateway__Providers__secondary__BaseUrl: ${SECONDARY_PROVIDER_BASE_URL:-}
+      Gateway__Providers__secondary__ApiKey: ${SECONDARY_PROVIDER_API_KEY:-}
+      Gateway__Providers__secondary__DefaultModel: ${SECONDARY_PROVIDER_MODEL:-mock-fallback}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - gateway
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
