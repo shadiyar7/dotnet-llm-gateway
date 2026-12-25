@@ -191,7 +191,8 @@ public sealed class AnthropicProvider : ILlmProvider
             Name,
             response.StatusCode,
             transient,
-            $"Provider '{Name}' returned HTTP {code}: {body}");
+            $"Provider '{Name}' returned HTTP {code}: {body}",
+            retryAfter: LlmProviderException.ParseRetryAfter(response));
     }
 
     private string ResolveModel(ChatCompletionRequest request) =>

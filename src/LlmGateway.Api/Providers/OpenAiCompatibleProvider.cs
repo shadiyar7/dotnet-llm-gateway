@@ -178,7 +178,8 @@ public sealed class OpenAiCompatibleProvider : ILlmProvider
             Name,
             response.StatusCode,
             transient,
-            $"Provider '{Name}' returned HTTP {(int)response.StatusCode}: {body}");
+            $"Provider '{Name}' returned HTTP {(int)response.StatusCode}: {body}",
+            retryAfter: LlmProviderException.ParseRetryAfter(response));
     }
 
     private string ResolveModel(ChatCompletionRequest request) =>

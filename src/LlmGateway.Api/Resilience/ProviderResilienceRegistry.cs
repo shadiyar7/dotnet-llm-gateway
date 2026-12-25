@@ -93,6 +93,16 @@ public sealed class ProviderResilienceRegistry : IDisposable
                 BackoffType = DelayBackoffType.Exponential,
                 UseJitter = true,
                 Delay = TimeSpan.FromMilliseconds(Math.Max(10, _options.RetryBaseDelayMs)),
+                DelayGenerator = args =>
+                {
+                    if (args.Outcome.Exception is LlmProviderException { RetryAfter: { } retryAfter })
+                    {
+                        var clampedMs = Math.Clamp(retryAfter.TotalMilliseconds, 10, 10_000);
+                        return new ValueTask<TimeSpan?>(TimeSpan.FromMilliseconds(clampedMs));
+                    }
+
+                    return new ValueTask<TimeSpan?>((TimeSpan?)null);
+                },
                 OnRetry = args =>
                 {
                     _logger.LogWarning(

@@ -171,41 +171,66 @@ public sealed class FallbackLlmRouter : ILlmRouter
                 try
                 {
                     var pipeline = _registry.GetPipeline(provider.Name);
-                    await pipeline.ExecuteAsync(
+
+                    // Execute ONLY stream acquisition + first token inside Polly so retries/fallbacks
+                    // can NEVER restart a partially emitted stream and splice duplicate tokens.
+                    var firstResult = await pipeline.ExecuteAsync(
                         async token =>
                         {
-                            await foreach (var delta in provider.StreamAsync(request, token))
+                            var candidate = provider.StreamAsync(request, token).GetAsyncEnumerator(token);
+                            try
                             {
-                                modelUsed = delta.Model;
-                                if (!emittedAnyChunk)
-                                {
-                                    ttftMs = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 2);
-                                    emittedAnyChunk = true;
-                                }
-
-                                TokenUsage? usage = null;
-                                if (delta.IsFinal)
-                                {
-                                    promptTokens = delta.PromptTokens;
-                                    completionTokens = delta.CompletionTokens;
-                                    usage = ModelPricingCatalog.BuildUsage(modelUsed, promptTokens, completionTokens);
-                                }
-
-                                var chunk = new LlmStreamChunk(
-                                    Id: completionId,
-                                    Created: created,
-                                    Model: modelUsed,
-                                    Provider: provider.Name,
-                                    Delta: delta.Text,
-                                    IsFinal: delta.IsFinal,
-                                    FallbackOccurred: isFallback,
-                                    FinishReason: delta.FinishReason,
-                                    Usage: usage);
-
-                                await writer.WriteAsync(chunk, token);
+                                var hasFirst = await candidate.MoveNextAsync();
+                                return (Enumerator: candidate, HasFirst: hasFirst);
+                            }
+                            catch
+                            {
+                                await candidate.DisposeAsync();
+                                throw;
                             }
                         },
                         ct);
+
+                    await using var enumerator = firstResult.Enumerator;
+                    if (firstResult.HasFirst)
+                    {
+                        emittedAnyChunk = true;
+                        ttftMs = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 2);
+
+                        var current = enumerator.Current;
+                        do
+                        {
+                            modelUsed = current.Model;
+                            TokenUsage? usage = null;
+                            if (current.IsFinal)
+                            {
+                                promptTokens = current.PromptTokens;
+                                completionTokens = current.CompletionTokens;
+                                usage = ModelPricingCatalog.BuildUsage(modelUsed, promptTokens, completionTokens);
+                            }
+
+                            var chunk = new LlmStreamChunk(
+                                Id: completionId,
+                                Created: created,
+                                Model: modelUsed,
+                                Provider: provider.Name,
+                                Delta: current.Text,
+                                IsFinal: current.IsFinal,
+                                FallbackOccurred: isFallback,
+                                FinishReason: current.FinishReason,
+                                Usage: usage);
+
+                            await writer.WriteAsync(chunk, ct);
+
+                            if (!await enumerator.MoveNextAsync())
+                            {
+                                break;
+                            }
+
+                            current = enumerator.Current;
+                        }
+                        while (true);
+                    }
 
                     var totalMs = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 2);
                     var cost = ModelPricingCatalog.CalculateCostUsd(modelUsed, promptTokens, completionTokens);

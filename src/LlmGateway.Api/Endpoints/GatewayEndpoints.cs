@@ -59,17 +59,61 @@ public static class GatewayEndpoints
 
             if (request.Stream)
             {
+                await using var enumerator = router.StreamAsync(request, ct).GetAsyncEnumerator(ct);
+                bool hasFirst;
+                try
+                {
+                    hasFirst = await enumerator.MoveNextAsync();
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return Results.Empty;
+                }
+                catch (Exception ex)
+                {
+                    return Results.Problem(
+                        title: "All upstream LLM providers failed",
+                        detail: ex.Message,
+                        statusCode: StatusCodes.Status502BadGateway);
+                }
+
                 httpContext.Response.StatusCode = StatusCodes.Status200OK;
                 httpContext.Response.ContentType = "text/event-stream";
                 httpContext.Response.Headers.CacheControl = "no-cache";
                 httpContext.Response.Headers.Connection = "keep-alive";
                 httpContext.Response.Headers["X-Accel-Buffering"] = "no";
 
-                await foreach (var chunk in router.StreamAsync(request, ct))
+                if (hasFirst)
                 {
-                    var json = JsonSerializer.Serialize(chunk, SseJsonOptions);
-                    await httpContext.Response.WriteAsync($"data: {json}\n\n", ct);
-                    await httpContext.Response.Body.FlushAsync(ct);
+                    try
+                    {
+                        var current = enumerator.Current;
+                        do
+                        {
+                            var json = JsonSerializer.Serialize(current, SseJsonOptions);
+                            await httpContext.Response.WriteAsync($"data: {json}\n\n", ct);
+                            await httpContext.Response.Body.FlushAsync(ct);
+
+                            if (!await enumerator.MoveNextAsync())
+                            {
+                                break;
+                            }
+
+                            current = enumerator.Current;
+                        }
+                        while (true);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return Results.Empty;
+                    }
+                    catch (Exception ex)
+                    {
+                        var errJson = JsonSerializer.Serialize(new { error = ex.Message }, SseJsonOptions);
+                        await httpContext.Response.WriteAsync($"event: error\ndata: {errJson}\n\n", CancellationToken.None);
+                        await httpContext.Response.Body.FlushAsync(CancellationToken.None);
+                        return Results.Empty;
+                    }
                 }
 
                 await httpContext.Response.WriteAsync("data: [DONE]\n\n", ct);
