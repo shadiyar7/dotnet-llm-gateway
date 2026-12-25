@@ -14,7 +14,10 @@ public sealed class GatewayApiTests : IClassFixture<WebApplicationFactory<Progra
 
     public GatewayApiTests(WebApplicationFactory<Program> factory)
     {
-        _factory = factory;
+        _factory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Gateway:AllowFaultInjection", "true");
+        });
     }
 
     [Fact]

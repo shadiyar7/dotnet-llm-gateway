@@ -9,10 +9,12 @@ namespace LlmGateway.Api.Providers;
 public sealed class MockLlmProvider : ILlmProvider
 {
     private readonly ProviderConfig _config;
+    private readonly bool _allowFaultInjection;
 
-    public MockLlmProvider(ProviderConfig config)
+    public MockLlmProvider(ProviderConfig config, bool allowFaultInjection = true)
     {
         _config = config;
+        _allowFaultInjection = allowFaultInjection;
     }
 
     public string Name => _config.Name;
@@ -95,7 +97,7 @@ public sealed class MockLlmProvider : ILlmProvider
     private void ThrowIfSimulatedFailure(ChatCompletionRequest request)
     {
         var isPrimary = string.Equals(Name, "primary", StringComparison.OrdinalIgnoreCase);
-        if (isPrimary && request.SimulatePrimaryFailure)
+        if (_allowFaultInjection && isPrimary && request.SimulatePrimaryFailure)
         {
             throw new LlmProviderException(
                 Name,

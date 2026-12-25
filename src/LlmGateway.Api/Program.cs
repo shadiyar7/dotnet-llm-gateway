@@ -2,6 +2,7 @@ using LlmGateway.Api.Backpressure;
 using LlmGateway.Api.Configuration;
 using LlmGateway.Api.Endpoints;
 using LlmGateway.Api.Hubs;
+using LlmGateway.Api.Middleware;
 using LlmGateway.Api.Observability;
 using LlmGateway.Api.Providers;
 using LlmGateway.Api.Resilience;
@@ -17,6 +18,7 @@ builder.Services.Configure<GatewayOptions>(builder.Configuration.GetSection(Gate
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<GatewayOptions>>().Value);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<GatewayOptions>().Resilience);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<GatewayOptions>().Backpressure);
+builder.Services.AddSingleton(sp => sp.GetRequiredService<GatewayOptions>().Auth);
 
 builder.Services.AddHttpClient();
 builder.Services.AddSignalR();
@@ -42,25 +44,24 @@ builder.Services.AddSingleton<ProviderResilienceRegistry>();
 builder.Services.AddSingleton<ILlmRouter, FallbackLlmRouter>();
 builder.Services.AddSingleton<ICompletionJobQueue, BoundedChannelJobQueue>();
 
+var gatewaySettings = builder.Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>() ?? new GatewayOptions();
+if (!string.IsNullOrWhiteSpace(gatewaySettings.RedisConnectionString))
+{
+    builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+    {
+        var cfg = ConfigurationOptions.Parse(gatewaySettings.RedisConnectionString);
+        cfg.AbortOnConnectFail = false;
+        cfg.ConnectTimeout = 3000;
+        return ConnectionMultiplexer.Connect(cfg);
+    });
+}
+
 builder.Services.AddSingleton<IJobStore>(sp =>
 {
-    var options = sp.GetRequiredService<GatewayOptions>();
-    var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("JobStore");
-    if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
+    var mux = sp.GetService<IConnectionMultiplexer>();
+    if (mux is not null)
     {
-        try
-        {
-            var cfg = ConfigurationOptions.Parse(options.RedisConnectionString);
-            cfg.AbortOnConnectFail = false;
-            cfg.ConnectTimeout = 3000;
-            var mux = ConnectionMultiplexer.Connect(cfg);
-            logger.LogInformation("Configured Redis job store at {Endpoint}", options.RedisConnectionString);
-            return new RedisJobStore(mux);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Redis unavailable; falling back to in-memory job store");
-        }
+        return new RedisJobStore(mux);
     }
 
     return new InMemoryJobStore();
@@ -82,8 +83,10 @@ builder.Services.AddOpenTelemetry()
 
 var app = builder.Build();
 
+app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseSwagger();
 app.UseSwaggerUI();
+app.UseMiddleware<ApiKeyAuthMiddleware>();
 
 app.MapPrometheusScrapingEndpoint("/metrics");
 app.MapHub<LlmStreamHub>("/hubs/llm-stream");

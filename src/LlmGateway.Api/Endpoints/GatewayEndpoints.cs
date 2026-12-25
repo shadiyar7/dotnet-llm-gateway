@@ -31,6 +31,36 @@ public static class GatewayEndpoints
         .WithName("HealthCheck")
         .WithTags("Operations");
 
+        app.MapGet("/health/live", () => Results.Ok(new { status = "live" }))
+            .WithName("LivenessProbe")
+            .WithTags("Operations");
+
+        app.MapGet("/health/ready", async (
+            ProviderResilienceRegistry registry,
+            IJobStore jobStore,
+            CancellationToken ct) =>
+        {
+            var storeHealthy = await jobStore.IsHealthyAsync(ct);
+            var providers = registry.GetSnapshots();
+            var hasHealthyProvider = providers.Any(p => !string.Equals(p.CircuitBreakerState, "Open", StringComparison.Ordinal));
+            var ready = storeHealthy && hasHealthyProvider;
+
+            var payload = new
+            {
+                status = ready ? "ready" : "not_ready",
+                jobStore = jobStore.BackendName,
+                jobStoreHealthy = storeHealthy,
+                hasHealthyProvider,
+                providers
+            };
+
+            return ready
+                ? Results.Ok(payload)
+                : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+        })
+        .WithName("ReadinessProbe")
+        .WithTags("Operations");
+
         app.MapGet("/api/v1/providers/status", (
             ProviderResilienceRegistry registry,
             ICompletionJobQueue queue) =>

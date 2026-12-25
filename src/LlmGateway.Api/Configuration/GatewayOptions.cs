@@ -12,7 +12,25 @@ public sealed class GatewayOptions
 
     public BackpressureOptions Backpressure { get; set; } = new();
 
+    public AuthOptions Auth { get; set; } = new();
+
+    /// <summary>
+    /// Enables client-requested fault injection (<c>simulatePrimaryFailure</c>) for local demos and tests.
+    /// Must remain <c>false</c> in production deployments.
+    /// </summary>
+    public bool AllowFaultInjection { get; set; }
+
     public string? RedisConnectionString { get; set; }
+}
+
+public sealed class AuthOptions
+{
+    public bool RequireApiKey { get; set; }
+
+    /// <summary>
+    /// Maps valid API keys to tenant identifiers (emitted as <c>X-Tenant-Id</c>).
+    /// </summary>
+    public Dictionary<string, string> ApiKeys { get; set; } = new(StringComparer.Ordinal);
 }
 
 public sealed class ProviderConfig

@@ -33,7 +33,7 @@ public static class LlmProviderFactory
                 ProviderKind.Anthropic => new AnthropicProvider(
                     httpClientFactory.CreateClient($"llm-{key}"),
                     cfg),
-                _ => new MockLlmProvider(cfg)
+                _ => new MockLlmProvider(cfg, options.AllowFaultInjection)
             };
 
             providers.Add(provider);
@@ -46,7 +46,7 @@ public static class LlmProviderFactory
                 Name = "primary",
                 Type = ProviderKind.Mock,
                 DefaultModel = "mock-fast"
-            }));
+            }, options.AllowFaultInjection));
         }
 
         return providers;

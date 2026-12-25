@@ -15,6 +15,7 @@ services:
       dockerfile: src/LlmGateway.Api/Dockerfile
     environment:
       Gateway__RedisConnectionString: redis:6379
+      Gateway__AllowFaultInjection: ${ALLOW_FAULT_INJECTION:-true}
       Gateway__Providers__primary__Type: ${PRIMARY_PROVIDER_TYPE:-Mock}
       Gateway__Providers__primary__BaseUrl: ${PRIMARY_PROVIDER_BASE_URL:-}
       Gateway__Providers__primary__ApiKey: ${PRIMARY_PROVIDER_API_KEY:-}
