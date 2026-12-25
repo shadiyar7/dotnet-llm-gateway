@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+**/out/
+.git/
+.github/
+tests/
+docs/
+scripts/
+*.md
+.DS_Store

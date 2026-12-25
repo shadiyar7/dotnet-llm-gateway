@@ -4,7 +4,7 @@ public sealed class GatewayOptions
 {
     public const string SectionName = "Gateway";
 
-    public List<string> ProviderOrder { get; set; } = ["primary", "secondary"];
+    public List<string> ProviderOrder { get; set; } = [];
 
     public Dictionary<string, ProviderConfig> Providers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
