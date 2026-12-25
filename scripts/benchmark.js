@@ -26,11 +26,11 @@ export const options = {
     },
     backpressure_burst: {
       executor: "constant-arrival-rate",
-      rate: 120,
+      rate: 450,
       timeUnit: "1s",
       duration: "3s",
-      preAllocatedVUs: 40,
-      maxVUs: 60,
+      preAllocatedVUs: 80,
+      maxVUs: 120,
       startTime: "14s",
       exec: "asyncBurst",
     },
@@ -38,6 +38,8 @@ export const options = {
   thresholds: {
     "http_req_duration{scenario:steady_completions}": ["p(95)<200"],
     gateway_fallback_successes: ["count>=10"],
+    gateway_async_202: ["count>=1"],
+    gateway_backpressure_429: ["count>=1"],
   },
 };
 

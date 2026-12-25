@@ -59,7 +59,7 @@
       "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         { "expr": "sum(rate(llm_gateway_tokens_total[1m])) by (type)", "legendFormat": "tokens/s ({{type}})" },
-        { "expr": "sum(llm_gateway_cost_usd_usd_total)", "legendFormat": "total USD" }
+        { "expr": "sum(llm_gateway_cost_usd_total_usd_total)", "legendFormat": "total USD" }
       ]
     },
     {
